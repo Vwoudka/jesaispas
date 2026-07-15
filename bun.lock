@@ -1,0 +1,64 @@
+import { createFileRoute } from "@tanstack/react-router";
+
+// POST /api/public/device/data
+// Called by the ESP32-S2 firmware. Requires header `x-api-key` matching DEVICE_API_KEY.
+export const Route = createFileRoute("/api/public/device/data")({
+  server: {
+    handlers: {
+      POST: async ({ request }) => {
+        const apiKey = process.env.DEVICE_API_KEY;
+        if (!apiKey) return json({ error: "server_misconfigured" }, 500);
+        if (request.headers.get("x-api-key") !== apiKey) {
+          return json({ error: "unauthorized" }, 401);
+        }
+        let body: Record<string, unknown>;
+        try {
+          body = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return json({ error: "invalid_json" }, 400);
+        }
+        const deviceId = String(body.deviceId ?? "");
+        if (!deviceId) return json({ error: "missing_deviceId" }, 400);
+
+        const { supabaseAdmin } = await import(
+          "@/integrations/supabase/client.server"
+        );
+
+        const rssi = num(body.rssi);
+        const relay = typeof body.relay === "boolean" ? body.relay : null;
+        const fault = body.fault == null ? null : String(body.fault);
+
+        await supabaseAdmin.from("measurements").insert({
+          device_id: deviceId,
+          voltage: num(body.voltage),
+          current: num(body.current),
+          power: num(body.power),
+          energy: num(body.energy),
+          frequency: num(body.frequency),
+          pf: num(body.pf),
+          relay,
+          fault,
+          rssi,
+        });
+
+        await supabaseAdmin
+          .from("devices")
+          .update({ online: true, last_seen: new Date().toISOString(), rssi })
+          .eq("id", deviceId);
+
+        return json({ ok: true });
+      },
+    },
+  },
+});
+
+function num(v: unknown): number | null {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
